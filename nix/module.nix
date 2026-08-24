@@ -48,6 +48,10 @@ let
       "--url-rewrites-file"
       (toString cfg.urlRewritesFile)
     ]
+    ++ lib.concatMap (pattern: [
+      "--ignored-url-pattern"
+      pattern
+    ]) cfg.ignoredUrlPatterns
     ++ lib.optionals (cfg.avatarFile != null) [
       "--avatar-file"
       (toString cfg.avatarFile)
@@ -244,6 +248,16 @@ in
       description = ''
         Path to a JSON file containing URL rewrite rules. When unset,
         matrix-embed uses its built-in rewrite rules.
+      '';
+    };
+
+    ignoredUrlPatterns = mkOption {
+      type = types.listOf types.str;
+      default = [ ];
+      example = [ "^https?://(www\\.)?example\\.com/" ];
+      description = ''
+        Regular expressions matching URLs that should be ignored entirely.
+        When empty, matrix-embed uses its built-in ignored URL patterns.
       '';
     };
 

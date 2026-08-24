@@ -354,10 +354,6 @@ impl Config {
         }
         url.clone()
     }
-
-    pub fn is_host_trusted(&self, url: &Url) -> bool {
-        TrustedHost::is_trusted(&self.trusted_hosts, url)
-    }
 }
 
 impl Default for Config {
@@ -495,9 +491,18 @@ mod tests {
         let mut config = Config::default();
         config.trusted_hosts = vec![TrustedHost::parse("localhost:8080").unwrap()];
 
-        assert!(config.is_host_trusted(&Url::parse("http://localhost:8080/test").unwrap()));
-        assert!(!config.is_host_trusted(&Url::parse("http://localhost:9090/test").unwrap()));
-        assert!(!config.is_host_trusted(&Url::parse("http://localhost/test").unwrap()));
+        assert!(TrustedHost::is_trusted(
+            &config.trusted_hosts,
+            &Url::parse("http://localhost:8080/test").unwrap()
+        ));
+        assert!(!TrustedHost::is_trusted(
+            &config.trusted_hosts,
+            &Url::parse("http://localhost:9090/test").unwrap()
+        ));
+        assert!(!TrustedHost::is_trusted(
+            &config.trusted_hosts,
+            &Url::parse("http://localhost/test").unwrap()
+        ));
     }
 
     #[test]

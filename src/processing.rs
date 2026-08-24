@@ -127,6 +127,27 @@ pub async fn process_response(
     config: &Config,
     text: Option<TextMessageEventContent>,
 ) -> Result<AttachmentData> {
+    if !response.status().is_success() {
+        bail!(
+            "Media request returned unsuccessful status: {}",
+            response.status()
+        );
+    }
+
+    if response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<Mime>().ok())
+        .is_some_and(|mime| {
+            (mime.type_() == mime_guess::mime::TEXT && mime.subtype() == mime_guess::mime::HTML)
+                || (mime.type_() == mime_guess::mime::APPLICATION
+                    && mime.subtype().as_str() == "xhtml")
+        })
+    {
+        bail!("Media request returned HTML content");
+    }
+
     let content_length = response.content_length();
     if let Some(len) = content_length
         && len > config.max_file_size
@@ -162,6 +183,15 @@ pub async fn process_response(
 
     let path = tmp_file.path();
     let mut data = tokio::fs::read(path).await?;
+
+    // Try to detect HTML returned as the wrong content-type
+    let prefix = &data[..data.len().min(512)];
+    let prefix = String::from_utf8_lossy(prefix);
+    let prefix = prefix.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
+    let prefix = prefix.to_ascii_lowercase();
+    if prefix.starts_with("<!doctype html") || prefix.starts_with("<html") {
+        bail!("Media request returned HTML content");
+    }
 
     // Sniff MIME type from content
     if let Some(kind) = infer::get(&data) {
@@ -404,6 +434,60 @@ mod tests {
 
         assert_eq!(attachment.mime_type.to_string(), "video/webm");
         assert_eq!(attachment.filename, "media.webm");
+    }
+
+    #[tokio::test]
+    async fn test_process_response_rejects_non_success_status() {
+        let mock_server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(404).set_body_string("not found"))
+            .mount(&mock_server)
+            .await;
+
+        let response = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .get(mock_server.uri())
+            .send()
+            .await
+            .unwrap();
+
+        let error = process_response(response, &Config::default(), None)
+            .await
+            .err()
+            .expect("non-success response should be rejected");
+        assert!(error.to_string().contains("404"));
+    }
+
+    #[tokio::test]
+    async fn test_process_response_rejects_html() {
+        for content_type in ["text/html; charset=utf-8", "image/jpeg"] {
+            let mock_server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .insert_header("content-type", content_type)
+                        .set_body_string("  <!DOCTYPE html><html><body>challenge</body></html>"),
+                )
+                .mount(&mock_server)
+                .await;
+
+            let response = reqwest::Client::builder()
+                .no_proxy()
+                .build()
+                .unwrap()
+                .get(mock_server.uri())
+                .send()
+                .await
+                .unwrap();
+
+            let error = process_response(response, &Config::default(), None)
+                .await
+                .err()
+                .expect("HTML response should be rejected");
+            assert!(error.to_string().contains("HTML"));
+        }
     }
 
     #[test]
