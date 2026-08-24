@@ -1,0 +1,18 @@
+[
+  {
+    "regex": "^https?://(www\\.)?x(cancel)?\\.com/",
+    "replacement": "https://vxtwitter.com/"
+  },
+  {
+    "regex": "^https?://(www\\.)?fixupx?\\.com/",
+    "replacement": "https://vxtwitter.com/"
+  },
+  {
+    "regex": "^https?://(www\\.)?pixiv\\.net/",
+    "replacement": "https://phixiv.net/"
+  },
+  {
+    "regex": "^https?://(www\\.)?instagram\\.com/",
+    "replacement": "https://www.kkinstagram.com/"
+  }
+]
