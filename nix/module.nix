@@ -44,6 +44,10 @@ let
       "--trusted-users"
       u
     ]) cfg.trustedUsers
+    ++ lib.optionals (cfg.urlRewritesFile != null) [
+      "--url-rewrites-file"
+      (toString cfg.urlRewritesFile)
+    ]
     ++ lib.optionals (cfg.avatarFile != null) [
       "--avatar-file"
       (toString cfg.avatarFile)
@@ -72,6 +76,10 @@ let
       "--proxy"
       finalProxy
     ]
+    ++ lib.concatMap (host: [
+      "--trusted-host"
+      host
+    ]) cfg.trustedHosts
   );
 
   netnsResolvConf = pkgs.writeText "matrix-embed-resolv.conf" (
@@ -229,6 +237,16 @@ in
       description = "Matrix user IDs allowed to invite the bot to rooms.";
     };
 
+    urlRewritesFile = mkOption {
+      type = types.nullOr types.path;
+      default = null;
+      example = literalExpression "./url-rewrites.json";
+      description = ''
+        Path to a JSON file containing URL rewrite rules. When unset,
+        matrix-embed uses its built-in rewrite rules.
+      '';
+    };
+
     avatarFile = mkOption {
       type = types.nullOr types.path;
       default = null;
@@ -288,6 +306,20 @@ in
         Mutually exclusive with `services.matrix-embed.wireproxy.enable`;
         when wireproxy is enabled, the proxy URL is set automatically to
         the companion instance.
+      '';
+    };
+
+    trustedHosts = mkOption {
+      type = types.listOf types.str;
+      default = [ ];
+      example = [
+        "matrix.example.com"
+        "localhost:8080"
+      ];
+      description = ''
+        Hostnames, optionally including a port, that bypass the proxy.
+        Entries without a port match only the default port for the URL's
+        scheme.
       '';
     };
 

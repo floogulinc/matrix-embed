@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, bail};
-use config::Config;
+use config::{Config, TrustedHost};
 use matrix_sdk::{
     Client, SessionMeta,
     authentication::{SessionTokens, matrix::MatrixSession},
@@ -78,8 +78,15 @@ async fn main() -> Result<()> {
 
     let mut http_builder = reqwest::Client::builder()
         .user_agent("Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com)");
-    if let Some(proxy) = config.proxy.clone() {
-        http_builder = http_builder.proxy(Proxy::all(proxy)?);
+    if let Some(proxy_url) = config.proxy.clone() {
+        let trusted_hosts = config.trusted_hosts.clone();
+        http_builder = http_builder.proxy(Proxy::custom(move |url| {
+            if TrustedHost::is_trusted(&trusted_hosts, url) {
+                None
+            } else {
+                Some(proxy_url.clone())
+            }
+        }));
     }
     let http_client = http_builder.build()?;
     // Open (or create) the persistent database.

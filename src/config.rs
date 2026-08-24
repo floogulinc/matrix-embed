@@ -102,6 +102,10 @@ pub struct Args {
     #[arg(long)]
     pub proxy: Option<Url>,
 
+    /// Trusted hostnames that bypass the proxy.
+    #[arg(long)]
+    pub trusted_host: Vec<String>,
+
     /// Reset identity
     #[arg(long)]
     pub reset_identity: bool,
@@ -133,6 +137,65 @@ struct RewriteConfig {
     replacement: String,
 }
 
+/// A trusted hostname (with optional port) that bypasses the proxy.
+#[derive(Debug, Clone)]
+pub struct TrustedHost {
+    pub hostname: String,
+    pub port: Option<u16>,
+}
+
+impl TrustedHost {
+    /// Parse a trusted host string like `"localhost:8080"` or `"example.com"`.
+    pub fn parse(s: &str) -> Result<Self> {
+        if let Some((host, port_str)) = s.rsplit_once(':') {
+            if let Ok(port) = port_str.parse::<u16>() {
+                if host.is_empty() {
+                    anyhow::bail!("Invalid trusted host (empty hostname): {}", s);
+                }
+                return Ok(TrustedHost {
+                    hostname: host.to_string(),
+                    port: Some(port),
+                });
+            }
+        }
+        if s.is_empty() {
+            anyhow::bail!("Invalid trusted host (empty string)");
+        }
+        Ok(TrustedHost {
+            hostname: s.to_string(),
+            port: None,
+        })
+    }
+
+    /// Check if a URL matches any of the given trusted hosts.
+    pub fn is_trusted(hosts: &[TrustedHost], url: &Url) -> bool {
+        let Some(url_host) = url.host_str() else {
+            return false;
+        };
+        let Some(url_port) = url.port_or_known_default() else {
+            return false;
+        };
+        hosts.iter().any(|h| {
+            if h.hostname != url_host {
+                return false;
+            }
+            match h.port {
+                Some(trusted_port) => trusted_port == url_port,
+                None => {
+                    // No port specified in config; only match if the URL is using
+                    // the default port for its scheme.
+                    let default_port = match url.scheme() {
+                        "http" => Some(80u16),
+                        "https" => Some(443u16),
+                        _ => None,
+                    };
+                    default_port == Some(url_port)
+                }
+            }
+        })
+    }
+}
+
 #[derive(Debug)]
 pub struct Config {
     pub homeserver_url: Url,
@@ -153,6 +216,7 @@ pub struct Config {
     pub display_name: Option<String>,
     pub command_prefix: String,
     pub proxy: Option<Url>,
+    pub trusted_hosts: Vec<TrustedHost>,
     pub reset_identity: bool,
     pub recovery_passphrase: Option<String>,
 }
@@ -240,6 +304,12 @@ impl Config {
             None
         };
 
+        let trusted_hosts = args
+            .trusted_host
+            .iter()
+            .map(|s| TrustedHost::parse(s).with_context(|| format!("Invalid trusted host: {}", s)))
+            .collect::<Result<Vec<_>>>()?;
+
         Ok(Self {
             homeserver_url: args.homeserver_url,
             username: args.username.unwrap_or_default(),
@@ -259,6 +329,7 @@ impl Config {
             display_name: args.display_name,
             command_prefix: args.command_prefix,
             proxy: args.proxy,
+            trusted_hosts,
             reset_identity: args.reset_identity,
             recovery_passphrase,
         })
@@ -283,6 +354,10 @@ impl Config {
         }
         url.clone()
     }
+
+    pub fn is_host_trusted(&self, url: &Url) -> bool {
+        TrustedHost::is_trusted(&self.trusted_hosts, url)
+    }
 }
 
 impl Default for Config {
@@ -306,6 +381,7 @@ impl Default for Config {
             display_name: None,
             command_prefix: DEFAULT_COMMAND_PREFIX.to_string(),
             proxy: None,
+            trusted_hosts: vec![],
             reset_identity: false,
             recovery_passphrase: None,
         }
@@ -331,6 +407,97 @@ mod tests {
         let url = Url::parse("https://google.com").unwrap();
         let new_url = config.rewrite_url(&url);
         assert_eq!(new_url.as_str(), "https://google.com/");
+    }
+
+    #[test]
+    fn test_trusted_host_parse() {
+        let h = TrustedHost::parse("localhost:8080").unwrap();
+        assert_eq!(h.hostname, "localhost");
+        assert_eq!(h.port, Some(8080));
+
+        let h = TrustedHost::parse("example.com").unwrap();
+        assert_eq!(h.hostname, "example.com");
+        assert_eq!(h.port, None);
+
+        let h = TrustedHost::parse("my.host.name:443").unwrap();
+        assert_eq!(h.hostname, "my.host.name");
+        assert_eq!(h.port, Some(443));
+
+        assert!(TrustedHost::parse("").is_err());
+        assert!(TrustedHost::parse(":8080").is_err());
+    }
+
+    #[test]
+    fn test_trusted_host_matching() {
+        let hosts = vec![
+            TrustedHost::parse("localhost:8080").unwrap(),
+            TrustedHost::parse("example.com").unwrap(),
+        ];
+
+        // localhost:8080 should match regardless of scheme
+        assert!(TrustedHost::is_trusted(
+            &hosts,
+            &Url::parse("http://localhost:8080/path").unwrap()
+        ));
+        assert!(TrustedHost::is_trusted(
+            &hosts,
+            &Url::parse("https://localhost:8080/path").unwrap()
+        ));
+
+        // localhost on a different port should NOT match
+        assert!(!TrustedHost::is_trusted(
+            &hosts,
+            &Url::parse("http://localhost:8060/path").unwrap()
+        ));
+        // localhost with no port (defaults to 80) should NOT match
+        assert!(!TrustedHost::is_trusted(
+            &hosts,
+            &Url::parse("http://localhost/path").unwrap()
+        ));
+
+        // example.com (no port in config) matches default ports only
+        assert!(TrustedHost::is_trusted(
+            &hosts,
+            &Url::parse("https://example.com/page").unwrap()
+        ));
+        assert!(TrustedHost::is_trusted(
+            &hosts,
+            &Url::parse("http://example.com/page").unwrap()
+        ));
+        assert!(TrustedHost::is_trusted(
+            &hosts,
+            &Url::parse("https://example.com:443/page").unwrap()
+        ));
+        assert!(TrustedHost::is_trusted(
+            &hosts,
+            &Url::parse("http://example.com:80/page").unwrap()
+        ));
+
+        // example.com on a non-default port should NOT match
+        assert!(!TrustedHost::is_trusted(
+            &hosts,
+            &Url::parse("https://example.com:8443/page").unwrap()
+        ));
+        assert!(!TrustedHost::is_trusted(
+            &hosts,
+            &Url::parse("http://example.com:3000/page").unwrap()
+        ));
+
+        // Unknown host should not match
+        assert!(!TrustedHost::is_trusted(
+            &hosts,
+            &Url::parse("https://other.com/page").unwrap()
+        ));
+    }
+
+    #[test]
+    fn test_is_host_trusted_on_config() {
+        let mut config = Config::default();
+        config.trusted_hosts = vec![TrustedHost::parse("localhost:8080").unwrap()];
+
+        assert!(config.is_host_trusted(&Url::parse("http://localhost:8080/test").unwrap()));
+        assert!(!config.is_host_trusted(&Url::parse("http://localhost:9090/test").unwrap()));
+        assert!(!config.is_host_trusted(&Url::parse("http://localhost/test").unwrap()));
     }
 
     #[test]
