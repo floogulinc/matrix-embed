@@ -125,7 +125,9 @@ impl Metadata {
                     "og:title" => metadata.title = Some(content.to_string()),
                     "og:description" => metadata.description = Some(content.to_string()),
                     "og:image" => {
-                        if let Ok(u) = Url::parse(content) {
+                        if metadata.image_url.is_none()
+                            && let Ok(u) = Url::parse(content)
+                        {
                             metadata.image_url = Some(u);
                         }
                     }
@@ -195,6 +197,23 @@ mod tests {
     use super::*;
     use std::fs;
     use std::path::PathBuf;
+
+    #[test]
+    fn test_parse_metadata_uses_first_valid_og_image() {
+        let metadata = Metadata::parse_from_html(
+            r#"
+            <meta property="og:image" content="invalid">
+            <meta property="og:image" content="https://example.com/first.png">
+            <meta property="og:image" content="https://example.com/second.png">
+            <meta name="twitter:image" content="https://example.com/twitter.png">
+            "#,
+        );
+
+        assert_eq!(
+            metadata.image_url.as_ref().map(Url::as_str),
+            Some("https://example.com/first.png")
+        );
+    }
 
     #[test]
     fn test_parse_metadata_with_difficult_og_tags() {
